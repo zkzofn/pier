@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"pier/internal/agent"
+	"pier/internal/alerts"
 	"pier/internal/discover"
 	"pier/internal/launch"
 	"pier/internal/onboard"
@@ -23,7 +24,7 @@ import (
 	"pier/internal/usage"
 )
 
-const version = "1.4.1"
+const version = "1.5.0"
 
 const usageText = `pier %s — a sidebar for AI coding sessions (claude, agy, codex, grok), inside tmux
 
@@ -38,19 +39,21 @@ usage:
   pier alias [name]         show or set an optional shell alias for pier
   pier upgrade              check the Homebrew tap now and upgrade
   pier run                  run the sidebar TUI (inside a tmux pane)
+  pier alerts               run the right-side alerts TUI (inside a tmux pane)
   pier new                  new-session picker (sidebar "+" / prefix+N /
                               standalone outside tmux — attaches on create)
   pier keys                 keybinding cheatsheet (sidebar "?")
-  pier ensure [-t session]  create the sidebar in a session if missing
-  pier toggle [-t session]  toggle the sidebar pane
+  pier ensure [-t session]  create the sidebar (and alerts panel) if missing
+  pier toggle [--alerts] [-t session]
+                              toggle the sidebar or alerts pane
   pier done                 kill the current session and jump to the next
                               one in sidebar order (or just exit if alone)
-  pier reap                 kill sessions left with only a sidebar pane
+  pier reap                 kill sessions left with only sidebar/alerts panes
                               (tmux pane-exited hook)
   pier hook <event>         agent hook endpoint (reads stdin JSON)
                               events: user-prompt-submit | pre-tool-use |
                                       post-tool-use | stop | permission-request |
-                                      session-start | session-end
+                                      notification | session-start | session-end
   pier statusline <agent> [--wrap <cmd>]
                               cache agent statusLine quota JSON from stdin
                               (optionally wrapping an existing script)
@@ -112,6 +115,8 @@ func subcommand(args []string) error {
 	case "run":
 		ui.Version = version
 		return ui.Run()
+	case "alerts":
+		return ui.RunAlerts()
 	case "new":
 		attach, err := ui.RunNew()
 		if err != nil || attach == "" {
@@ -127,8 +132,18 @@ func subcommand(args []string) error {
 		// would otherwise keep the old block forever. Silent: run-shell
 		// shows any output in view mode.
 		refreshTmuxBlockQuietly(self())
-		return tmux.EnsureSidebar(targetSession(), self())
+		sess := targetSession()
+		if err := tmux.EnsureSidebar(sess, self()); err != nil {
+			return err
+		}
+		if hasActionableAlerts() {
+			_ = tmux.EnsureAlerts(sess, self())
+		}
+		return nil
 	case "toggle":
+		if hasFlag(args[1:], "--alerts") {
+			return tmux.ToggleAlerts(targetSession(), self(), hasActionableAlerts())
+		}
 		return tmux.ToggleSidebar(targetSession(), self())
 	case "done":
 		return doneCmd()
@@ -210,10 +225,31 @@ func refreshTmuxBlockQuietly(self string) {
 }
 
 func targetSession() string {
-	if len(os.Args) >= 4 && os.Args[2] == "-t" {
-		return os.Args[3]
+	for i := 2; i+1 < len(os.Args); i++ {
+		if os.Args[i] == "-t" {
+			return os.Args[i+1]
+		}
 	}
 	return tmux.CurrentSession()
+}
+
+func hasFlag(args []string, flag string) bool {
+	for _, a := range args {
+		if a == flag {
+			return true
+		}
+	}
+	return false
+}
+
+func hasActionableAlerts() bool {
+	panes, err := tmux.ListPanes()
+	if err != nil {
+		return false
+	}
+	cfg, _ := onboard.Load(onboard.ConfigPath())
+	home, _ := os.UserHomeDir()
+	return alerts.HasActionable(panes, state.ReadAll(state.Dir()), cfg.Agents, home)
 }
 
 func self() string {

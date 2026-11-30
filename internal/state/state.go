@@ -31,8 +31,20 @@ type PaneState struct {
 	// the sidebar shows it blank instead of a transcript-derived title —
 	// /clear carries the old ai-title into the new transcript, so falling
 	// back would resurrect the previous conversation's label.
-	Fresh bool  `json:"fresh,omitempty"`
-	TS    int64 `json:"ts"`
+	Fresh bool `json:"fresh,omitempty"`
+	// Alert holds a short summary of the active permission prompt,
+	// question, or error stop reason for the action alerts panel.
+	Alert string `json:"alert,omitempty"`
+	// AlertKind classifies the active alert: "permission", "question", or "error".
+	AlertKind string `json:"alertKind,omitempty"`
+	// AlertTool holds the tool name from PermissionRequest (e.g. "Bash", "Edit").
+	AlertTool string `json:"alertTool,omitempty"`
+	// Error reports whether the latest stop event terminated abnormally.
+	Error bool `json:"error,omitempty"`
+	// TranscriptPath records the transcript path seen in hook payloads so
+	// agy ask_question inspection can locate the exact log file.
+	TranscriptPath string `json:"transcriptPath,omitempty"`
+	TS             int64  `json:"ts"`
 }
 
 // Root returns pier's state directory (~/.local/state/pier, honoring
@@ -69,15 +81,62 @@ func ForEvent(event string) string {
 }
 
 type hookPayload struct {
-	SessionID string `json:"session_id"`
-	CWD       string `json:"cwd"`
-	Prompt    string `json:"prompt"` // UserPromptSubmit only
-	Source    string `json:"source"` // SessionStart only: startup|resume|clear|compact
+	SessionID           string         `json:"session_id"`
+	CWD                 string         `json:"cwd"`
+	Prompt              string         `json:"prompt"`            // UserPromptSubmit only
+	Source              string         `json:"source"`            // SessionStart only: startup|resume|clear|compact
+	ToolName            string         `json:"tool_name"`         // PermissionRequest / tool hooks
+	ToolInput           map[string]any `json:"tool_input"`        // PermissionRequest / tool hooks
+	Message             string         `json:"message"`           // Notification / PermissionRequest
+	Title               string         `json:"title"`             // Notification
+	NotificationType    string         `json:"notification_type"` // Notification
+	TranscriptPathSnake string         `json:"transcript_path"`   // Claude Code transcript path
 
 	// Antigravity (agy) camelCase fields:
-	ConversationID string   `json:"conversationId"`
-	WorkspacePaths []string `json:"workspacePaths"`
-	LastUserInput  string   `json:"lastUserInput"`
+	ConversationID    string   `json:"conversationId"`
+	WorkspacePaths    []string `json:"workspacePaths"`
+	LastUserInput     string   `json:"lastUserInput"`
+	TranscriptPath    string   `json:"transcriptPath"`
+	TerminationReason string   `json:"terminationReason"`
+	Error             string   `json:"error"`
+}
+
+func stateFor(event string, p hookPayload) string {
+	if event == "notification" {
+		switch p.NotificationType {
+		case "permission_prompt", "elicitation_dialog":
+			return Permission
+		case "idle_prompt":
+			return Waiting
+		default:
+			return ""
+		}
+	}
+	return ForEvent(event)
+}
+
+func formatToolAlert(toolName string, toolInput map[string]any) (tool, detail string) {
+	tool = strings.TrimSpace(toolName)
+	for _, key := range []string{"command", "file_path", "path", "pattern", "url", "query", "description"} {
+		raw, ok := toolInput[key]
+		if !ok {
+			continue
+		}
+		s, ok := raw.(string)
+		if !ok {
+			continue
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if key == "file_path" || key == "path" {
+			s = filepath.Base(s)
+		}
+		detail = AlertText(s)
+		break
+	}
+	return tool, detail
 }
 
 func (p *hookPayload) normalize() {
@@ -89,6 +148,9 @@ func (p *hookPayload) normalize() {
 	}
 	if p.Prompt == "" && p.LastUserInput != "" {
 		p.Prompt = p.LastUserInput
+	}
+	if p.TranscriptPath == "" && p.TranscriptPathSnake != "" {
+		p.TranscriptPath = p.TranscriptPathSnake
 	}
 }
 
@@ -153,6 +215,39 @@ func cleanLine(line string) string {
 	return line
 }
 
+// AlertText cleans multi-line alert text into a single space-joined summary
+// capped at 240 runes for wrapped card rendering.
+func AlertText(s string) string {
+	var parts []string
+	for _, line := range strings.Split(s, "\n") {
+		line = cleanLine(line)
+		if line == "" {
+			continue
+		}
+		parts = append(parts, strings.Join(strings.Fields(line), " "))
+	}
+	out := strings.Join(parts, " ")
+	if r := []rune(out); len(r) > 240 {
+		out = string(r[:240])
+	}
+	return out
+}
+
+func stopErrorSummary(reason, errMsg string) (isErr bool, summary string) {
+	if summary = AlertText(errMsg); summary != "" {
+		return true, summary
+	}
+	switch reason {
+	case "ERROR":
+		return true, "stopped with error"
+	case "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS":
+		return true, "max invocations reached"
+	case "MAX_TOKEN_BUDGET_EXCEEDED":
+		return true, "token budget exceeded"
+	}
+	return false, ""
+}
+
 // Record writes the state for $TMUX_PANE derived from a Claude Code hook
 // event. Outside tmux it is a silent no-op. Skips the write when nothing
 // changed so watchers aren't spammed on every tool call.
@@ -161,13 +256,13 @@ func Record(dir, event string, payload []byte) error {
 	if pane == "" {
 		return nil
 	}
-	st := ForEvent(event)
-	if st == "" {
-		return nil
-	}
 	var p hookPayload
 	_ = json.Unmarshal(payload, &p)
 	p.normalize()
+	st := stateFor(event, p)
+	if st == "" {
+		return nil
+	}
 	// Compaction rewrites the transcript mid-conversation; it is not a
 	// session boundary, so leave the recorded state and prompt alone.
 	if event == "session-start" && p.Source == "compact" {
@@ -180,6 +275,12 @@ func Record(dir, event string, payload []byte) error {
 		_ = json.Unmarshal(data, &prev)
 	}
 	prompt, fresh := prev.LastPrompt, prev.Fresh
+	alert, alertKind, alertTool, isErr := prev.Alert, prev.AlertKind, prev.AlertTool, prev.Error
+	transcriptPath := prev.TranscriptPath
+	if p.TranscriptPath != "" {
+		transcriptPath = p.TranscriptPath
+	}
+
 	switch event {
 	case "user-prompt-submit":
 		// Injected task-completion notifications also fire this hook; they
@@ -187,23 +288,96 @@ func Record(dir, event string, payload []byte) error {
 		if !strings.HasPrefix(strings.TrimSpace(p.Prompt), "<task-notification") {
 			prompt, fresh = Label(p.Prompt), false
 		}
+		alert, alertKind, alertTool, isErr = "", "", "", false
+	case "pre-tool-use", "post-tool-use":
+		alert, alertKind, alertTool, isErr = "", "", "", false
+	case "permission-request":
+		isErr = false
+		alertKind = "permission"
+		tool, detail := formatToolAlert(p.ToolName, p.ToolInput)
+		alertTool = tool
+		switch {
+		case detail != "":
+			alert = detail
+		case AlertText(p.Message) != "":
+			alert = AlertText(p.Message)
+		case tool == "":
+			alert = "approval needed"
+		default:
+			alert = ""
+		}
+	case "notification":
+		switch p.NotificationType {
+		case "permission_prompt":
+			isErr = false
+			alertKind = "permission"
+			if prev.State != Permission || (prev.Alert == "" && prev.AlertTool == "") {
+				alertTool = ""
+				switch {
+				case AlertText(p.Message) != "":
+					alert = AlertText(p.Message)
+				case AlertText(p.Title) != "":
+					alert = AlertText(p.Title)
+				default:
+					alert = "approval needed"
+				}
+			}
+		case "elicitation_dialog":
+			isErr = false
+			alertKind = "question"
+			if prev.State != Permission || (prev.Alert == "" && prev.AlertTool == "") {
+				alertTool = ""
+				switch {
+				case AlertText(p.Message) != "":
+					alert = AlertText(p.Message)
+				case AlertText(p.Title) != "":
+					alert = AlertText(p.Title)
+				default:
+					alert = "input needed"
+				}
+			}
+		case "idle_prompt":
+			isErr = false
+			alertKind, alertTool, alert = "", "", ""
+		}
+	case "stop":
+		if errStop, summary := stopErrorSummary(p.TerminationReason, p.Error); errStop {
+			isErr = true
+			alertKind = "error"
+			alertTool = ""
+			alert = summary
+		} else {
+			isErr = false
+			alertKind, alertTool, alert = "", "", ""
+		}
 	case "session-start":
 		prompt = "" // no current question yet
 		// resume/fork continue an existing conversation, so a transcript
 		// title still applies; startup and /clear start with nothing.
 		fresh = p.Source != "resume" && p.Source != "fork"
+		alert, alertKind, alertTool, isErr = "", "", "", false
 	}
 	if prev.State == st && prev.SessionID == p.SessionID &&
-		prev.LastPrompt == prompt && prev.Fresh == fresh {
+		prev.LastPrompt == prompt && prev.Fresh == fresh &&
+		prev.Alert == alert && prev.AlertKind == alertKind &&
+		prev.AlertTool == alertTool && prev.Error == isErr &&
+		prev.TranscriptPath == transcriptPath {
 		return nil
 	}
+	return writePaneState(dir, path, PaneState{
+		Pane: pane, State: st, SessionID: p.SessionID, CWD: p.CWD,
+		LastPrompt: prompt, Fresh: fresh,
+		Alert: alert, AlertKind: alertKind, AlertTool: alertTool,
+		Error: isErr, TranscriptPath: transcriptPath,
+		TS: time.Now().Unix(),
+	})
+}
+
+func writePaneState(dir, path string, ps PaneState) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	data, err := json.Marshal(PaneState{
-		Pane: pane, State: st, SessionID: p.SessionID, CWD: p.CWD,
-		LastPrompt: prompt, Fresh: fresh, TS: time.Now().Unix(),
-	})
+	data, err := json.Marshal(ps)
 	if err != nil {
 		return err
 	}
@@ -212,6 +386,35 @@ func Record(dir, event string, payload []byte) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// ClearAlert clears any active error/alert metadata recorded for paneID so a
+// dismissed alert does not stay in the action alerts panel.
+func ClearAlert(dir, paneID string) error {
+	if paneID == "" {
+		return nil
+	}
+	path := fileFor(dir, paneID)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var ps PaneState
+	if err := json.Unmarshal(data, &ps); err != nil {
+		return err
+	}
+	if ps.Alert == "" && ps.AlertKind == "" && ps.AlertTool == "" && !ps.Error {
+		return nil
+	}
+	ps.Alert = ""
+	ps.AlertKind = ""
+	ps.AlertTool = ""
+	ps.Error = false
+	ps.TS = time.Now().Unix()
+	return writePaneState(dir, path, ps)
 }
 
 // ReadAll loads every recorded pane state, keyed by pane id (e.g. "%23").

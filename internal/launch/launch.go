@@ -35,9 +35,9 @@ const (
 
 // subcommands are pier's own verbs; keep in sync with main.go's switch.
 var subcommands = map[string]bool{
-	"setup": true, "agent": true, "alias": true, "run": true, "new": true, "keys": true,
-	"ensure": true, "toggle": true, "done": true, "reap": true, "hook": true, "status": true,
-	"statusline": true, "upgrade": true,
+	"setup": true, "agent": true, "alias": true, "run": true, "alerts": true,
+	"new": true, "keys": true, "ensure": true, "toggle": true, "done": true,
+	"reap": true, "hook": true, "status": true, "statusline": true, "upgrade": true,
 }
 
 // Classify decides what the arguments mean. Flags go to the default agent so

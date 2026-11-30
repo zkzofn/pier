@@ -167,6 +167,7 @@ func tmuxBlock(self string) string {
 		// sidebar — no 2 s wait for the sidebar's own poll.
 		`set-hook -g pane-exited 'run-shell "` + self + ` reap"'`,
 		`bind-key g run-shell "` + self + ` toggle"`,
+		`bind-key a run-shell "` + self + ` toggle --alerts"`,
 		// overrides tmux's default kill-pane binding — pier's session-level
 		// "finish and move on" is the more frequent action here.
 		`bind-key x run-shell "` + self + ` done"`,
@@ -402,6 +403,7 @@ var hookEvents = []struct {
 	{"PreToolUse", "pre-tool-use", true},
 	{"Stop", "stop", false},
 	{"PermissionRequest", "permission-request", true},
+	{"Notification", "notification", false},
 	// no matcher: fire on every source (startup|resume|clear|compact);
 	// pier itself ignores compact.
 	{"SessionStart", "session-start", false},

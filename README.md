@@ -122,6 +122,9 @@ set-hook -g pane-exited 'run-shell "~/.local/bin/pier reap"'
 # prefix + g : toggle the sidebar
 bind-key g run-shell "~/.local/bin/pier toggle"
 
+# prefix + a : mute / unmute the right action-alerts panel
+bind-key a run-shell "~/.local/bin/pier toggle --alerts"
+
 # prefix + x : kill the current session, jump to the next one (sidebar order)
 # (overrides the default kill-pane binding; close panes with exit/Ctrl-D)
 bind-key x run-shell "~/.local/bin/pier done"
@@ -143,6 +146,7 @@ Add to `hooks` in `~/.claude/settings.json` (use `pier` if on `PATH`, or full pa
     "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "pier hook pre-tool-use", "timeout": 5 }] }],
     "Stop": [{ "hooks": [{ "type": "command", "command": "pier hook stop", "timeout": 5 }] }],
     "PermissionRequest": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "pier hook permission-request", "timeout": 5 }] }],
+    "Notification": [{ "hooks": [{ "type": "command", "command": "pier hook notification", "timeout": 5 }] }],
     "SessionStart": [{ "hooks": [{ "type": "command", "command": "pier hook session-start", "timeout": 5 }] }],
     "SessionEnd": [{ "hooks": [{ "type": "command", "command": "pier hook session-end", "timeout": 5 }] }]
   }
@@ -195,6 +199,7 @@ Once a day, on a `pier` start, pier checks the Homebrew tap for a newer version 
 | Update pier | `pier upgrade` (or `brew upgrade zkzofn/tap/pier`) |
 | Key cheatsheet | Click `? help` at the bottom of the sidebar, or `?` with it focused — any key closes the popup |
 | Show/hide the sidebar | `prefix + g`, or `pier toggle` |
+| Action alerts panel (auto-show/hide) | Appears on the right only when a session needs approval, a question answer (`ask_question`), or stopped with an error. Click anywhere on a card (`j`/`k` + `Enter`) to jump to that pane, `d` to dismiss an error card, and it auto-hides once resolved. `prefix + a` (or `q` / `pier toggle --alerts`) mutes or unmutes auto-show |
 | Finish the current session | `prefix + x` (or `pier done`) — kills the session and jumps to the next one in sidebar order; with no other session it just exits. No confirmation — the kill is immediate. Overrides tmux's default kill-pane binding. Plain `exit` in a session's last pane does the same: the session closes at once and your client moves to the most recently used one |
 | Force refresh | `r` in the sidebar |
 | Quit the sidebar | `q` in the sidebar |

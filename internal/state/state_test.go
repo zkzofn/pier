@@ -259,3 +259,109 @@ func TestIsAgyPreToolUse(t *testing.T) {
 		t.Error("expected IsAgyPreToolUse false for Claude payload")
 	}
 }
+
+func TestRecordPermissionAndClearOnToolUse(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMUX_PANE", "%88")
+
+	bashReq := []byte(`{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"npm test"}}`)
+	if err := Record(dir, "permission-request", bashReq); err != nil {
+		t.Fatal(err)
+	}
+	st := ReadAll(dir)["%88"]
+	if st.State != Permission || st.AlertKind != "permission" || st.AlertTool != "Bash" || st.Alert != "npm test" || st.Error {
+		t.Fatalf("unexpected Bash permission state: %+v", st)
+	}
+
+	editReq := []byte(`{"session_id":"s1","tool_name":"Edit","tool_input":{"file_path":"/Users/j/dev/pier/internal/ui/ui.go"}}`)
+	if err := Record(dir, "permission-request", editReq); err != nil {
+		t.Fatal(err)
+	}
+	st = ReadAll(dir)["%88"]
+	if st.State != Permission || st.AlertKind != "permission" || st.AlertTool != "Edit" || st.Alert != "ui.go" {
+		t.Fatalf("unexpected Edit permission state: %+v", st)
+	}
+
+	if err := Record(dir, "pre-tool-use", []byte(`{"session_id":"s1"}`)); err != nil {
+		t.Fatal(err)
+	}
+	st = ReadAll(dir)["%88"]
+	if st.State != Working || st.Alert != "" || st.AlertKind != "" || st.AlertTool != "" || st.Error {
+		t.Fatalf("pre-tool-use should return to working and clear alert: %+v", st)
+	}
+}
+
+func TestRecordNotification(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMUX_PANE", "%89")
+
+	// Ignored notification type writes nothing.
+	if err := Record(dir, "notification", []byte(`{"session_id":"s1","notification_type":"auth_success","message":"ok"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if len(ReadAll(dir)) != 0 {
+		t.Fatalf("auth_success should be ignored, got %v", ReadAll(dir))
+	}
+
+	// Elicitation dialog sets permission + question kind + message.
+	if err := Record(dir, "notification", []byte(`{"session_id":"s1","notification_type":"elicitation_dialog","message":"Choose a database"}`)); err != nil {
+		t.Fatal(err)
+	}
+	st := ReadAll(dir)["%89"]
+	if st.State != Permission || st.AlertKind != "question" || st.Alert != "Choose a database" {
+		t.Fatalf("unexpected elicitation_dialog state: %+v", st)
+	}
+
+	// Richer PermissionRequest tool+alert must not be overwritten by a generic permission_prompt notification.
+	if err := Record(dir, "permission-request", []byte(`{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"rm -rf tmp"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := Record(dir, "notification", []byte(`{"session_id":"s1","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"}`)); err != nil {
+		t.Fatal(err)
+	}
+	st = ReadAll(dir)["%89"]
+	if st.State != Permission || st.AlertKind != "permission" || st.AlertTool != "Bash" || st.Alert != "rm -rf tmp" {
+		t.Fatalf("generic notification should not clobber tool alert, got %+v", st)
+	}
+}
+
+func TestRecordStopErrorAndRecoveryAndClearAlert(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMUX_PANE", "%90")
+
+	errStop := []byte(`{"conversationId":"c1","transcriptPath":"/tmp/t.jsonl","terminationReason":"ERROR","error":"rate limit exceeded"}`)
+	if err := Record(dir, "stop", errStop); err != nil {
+		t.Fatal(err)
+	}
+	st := ReadAll(dir)["%90"]
+	if st.State != Waiting || !st.Error || st.AlertKind != "error" || st.Alert != "rate limit exceeded" || st.TranscriptPath != "/tmp/t.jsonl" {
+		t.Fatalf("unexpected error stop state: %+v", st)
+	}
+
+	// MAX_INVOCATIONS without error string still marks abnormal error stop.
+	if err := Record(dir, "stop", []byte(`{"conversationId":"c1","terminationReason":"MAX_INVOCATIONS"}`)); err != nil {
+		t.Fatal(err)
+	}
+	st = ReadAll(dir)["%90"]
+	if !st.Error || st.AlertKind != "error" || st.Alert != "max invocations reached" {
+		t.Fatalf("MAX_INVOCATIONS should mark error: %+v", st)
+	}
+
+	// ClearAlert dismisses the error card without needing a new prompt.
+	if err := ClearAlert(dir, "%90"); err != nil {
+		t.Fatal(err)
+	}
+	st = ReadAll(dir)["%90"]
+	if st.Error || st.Alert != "" || st.AlertKind != "" {
+		t.Fatalf("ClearAlert should clear error alert: %+v", st)
+	}
+
+	// USER_CANCELED and NO_TOOL_CALL are normal stops, not errors.
+	if err := Record(dir, "stop", []byte(`{"conversationId":"c1","terminationReason":"USER_CANCELED"}`)); err != nil {
+		t.Fatal(err)
+	}
+	st = ReadAll(dir)["%90"]
+	if st.Error || st.AlertKind != "" || st.Alert != "" {
+		t.Fatalf("USER_CANCELED should not mark error: %+v", st)
+	}
+}

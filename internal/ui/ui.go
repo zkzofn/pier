@@ -16,6 +16,7 @@ import (
 	"github.com/muesli/reflow/truncate"
 
 	"pier/internal/agent"
+	"pier/internal/alerts"
 	"pier/internal/discover"
 	"pier/internal/onboard"
 	"pier/internal/resume"
@@ -135,8 +136,9 @@ type Model struct {
 	watcher      *fsnotify.Watcher
 	// latest is the newer version the Homebrew tap carries, "" when we are
 	// current (or never checked).
-	latest    string
-	lastCheck time.Time
+	latest          string
+	lastCheck       time.Time
+	lastAlertEnsure time.Time
 }
 
 // Run starts the sidebar TUI. Must run inside a tmux pane.
@@ -272,11 +274,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		// The sidebar must never keep a session alive on its own: when every
-		// other pane in our session is gone, exit so the session dies with us.
+		// non-sidebar pane in our session is gone, exit so the session dies with us.
 		if m.paneID != "" && m.session != "" && len(msg.panes) > 0 {
 			alone := true
 			for _, p := range msg.panes {
-				if p.Session == m.session && p.ID != m.paneID {
+				if p.Session == m.session && !p.Sidebar {
 					alone = false
 					break
 				}
@@ -295,6 +297,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.clampScroll()
 		} else if max := m.maxScroll(); m.scroll > max {
 			m.scroll = max
+		}
+		if cmd := m.maybeEnsureAlerts(msg.panes, msg.states, msg.custom); cmd != nil {
+			return m, cmd
 		}
 		return m, nil
 
@@ -372,6 +377,36 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	return m, nil
+}
+
+func (m *Model) maybeEnsureAlerts(panes []tmux.Pane, states map[string]state.PaneState, custom []agent.Spec) tea.Cmd {
+	if m.paneID == "" || m.session == "" {
+		return nil
+	}
+	for _, p := range panes {
+		if p.Session == m.session && p.Role == tmux.RoleAlerts {
+			return nil
+		}
+	}
+	home, _ := os.UserHomeDir()
+	if !alerts.HasActionable(panes, states, custom, home) {
+		return nil
+	}
+	if time.Since(m.lastAlertEnsure) < 2*time.Second {
+		return nil
+	}
+	m.lastAlertEnsure = time.Now()
+	sess := m.session
+	exe, err := os.Executable()
+	if err != nil {
+		exe = "pier"
+	}
+	return func() tea.Msg {
+		if tmux.AlertsEnabled() && tmux.IsSessionAttached(sess) {
+			_ = tmux.EnsureAlerts(sess, exe)
+		}
+		return nil
+	}
 }
 
 func (m *Model) jump(item int) {

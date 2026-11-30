@@ -52,6 +52,7 @@ func keysContent() string {
 		" " + section("tmux") + dim("  (prefix: ctrl+b)"),
 		"  " + key("prefix N") + "    new-session picker",
 		"  " + key("prefix g") + "    show / hide the sidebar",
+		"  " + key("prefix a") + "    mute / unmute action alerts",
 		"  " + key("prefix x") + "    kill session, jump to next",
 		"  " + key("prefix ←") + "    focus the sidebar pane",
 		"",

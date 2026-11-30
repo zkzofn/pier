@@ -121,6 +121,9 @@ set-hook -g pane-exited 'run-shell "~/.local/bin/pier reap"'
 # prefix + g : 사이드바 토글
 bind-key g run-shell "~/.local/bin/pier toggle"
 
+# prefix + a : 우측 액션 알림 패널 음소거 / 해제
+bind-key a run-shell "~/.local/bin/pier toggle --alerts"
+
 # prefix + x : 현재 세션 종료 후 다음 세션으로 (사이드바 순서)
 # (기본 kill-pane 바인딩을 덮어씀 — pane 닫기는 exit/Ctrl-D로)
 bind-key x run-shell "~/.local/bin/pier done"
@@ -142,6 +145,7 @@ bind-key N display-popup -E -w 46 -h 22 -T " New session " "~/.local/bin/pier ne
     "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "pier hook pre-tool-use", "timeout": 5 }] }],
     "Stop": [{ "hooks": [{ "type": "command", "command": "pier hook stop", "timeout": 5 }] }],
     "PermissionRequest": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "pier hook permission-request", "timeout": 5 }] }],
+    "Notification": [{ "hooks": [{ "type": "command", "command": "pier hook notification", "timeout": 5 }] }],
     "SessionStart": [{ "hooks": [{ "type": "command", "command": "pier hook session-start", "timeout": 5 }] }],
     "SessionEnd": [{ "hooks": [{ "type": "command", "command": "pier hook session-end", "timeout": 5 }] }]
   }
@@ -194,6 +198,7 @@ hooks나 `statusLine` 없이도 사이드바·점프·경로/브랜치 status ba
 | pier 업데이트 | `pier upgrade` (또는 `brew upgrade zkzofn/tap/pier`) |
 | 단축키 치트시트 | 사이드바 하단 `? help` 클릭, 또는 사이드바 포커스에서 `?` — 아무 키나 누르면 닫힘 |
 | 사이드바 열기/닫기 | `prefix + g`, 또는 `pier toggle` |
+| 액션 알림 패널 (자동 표시/숨김) | 승인 요청·질문 대기(`ask_question`)·비정상 에러가 있을 때만 우측에 자동 표시되며, 카드 아무 곳이나 클릭(또는 `j`/`k` + `Enter`)해 해당 세션으로 이동하고, 처리되면 자동으로 닫힘. 에러 카드는 `d`로 해제, `prefix + a` (또는 `q` / `pier toggle --alerts`)로 자동 표시 음소거/해제 |
 | 현재 세션 끝내기 | `prefix + x` (또는 `pier done`) — 세션을 종료하고 사이드바 순서상 다음 세션으로 점프. 다른 세션이 없으면 그냥 종료. 확인 절차 없이 즉시 kill. tmux 기본 kill-pane 바인딩을 덮어씀. 세션의 마지막 pane에서 그냥 `exit`해도 같다 — 세션이 즉시 닫히고 클라이언트는 가장 최근 세션으로 옮겨간다 |
 | 강제 새로고침 | 사이드바에서 `r` |
 | 사이드바 종료 | 사이드바에서 `q` |

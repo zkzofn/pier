@@ -8,6 +8,30 @@ Versions 0.5.0 – 0.8.0, 0.10.0 and 0.11.0 shipped as commits only — they wer
 never cut as GitHub releases, which is why the Releases page jumps from 0.9.0
 to 1.0.0.
 
+## 1.5.0 — 2026-11-30
+
+- **Action-only auto-show / auto-hide right alerts panel (`pier alerts`, `prefix+a`).**
+  - Surfaces only currently actionable items across all active agent sessions
+    in a 30-column right-side tmux pane (`@pier=alerts`), leaving working,
+    completed, idle, and unknown sessions solely to the left sidebar.
+  - Collects Claude Code tool approvals (`PermissionRequest` with tool name and
+    command/file summary), Claude Code `Notification` alerts
+    (`permission_prompt` and `elicitation_dialog`), Antigravity (`agy`)
+    unanswered `ask_question` prompts (via `transcript.jsonl` tail inspection),
+    and abnormal error stops (`ERROR`, `MAX_INVOCATIONS`,
+    `MAX_FORCED_INVOCATIONS`, `MAX_TOKEN_BUDGET_EXCEEDED`, or non-empty
+    `error`), ordered approvals/questions first then errors (newest first).
+  - Auto-opens on attached sessions (at least 100 columns wide) whenever
+    actionable items appear, and auto-closes as soon as all actions are
+    resolved so your working pane keeps full width.
+  - Multi-line wrapped summary cards (up to 4 lines per card); click anywhere on
+    a card (or `j`/`k` + `Enter`) to jump to that session/pane, press `d` to
+    dismiss an error card, and use `prefix+a` (`pier toggle --alerts`) or `q`
+    to mute/unmute auto-show.
+  - `pier setup` wires Claude Code's `Notification` hook (7 events total) and
+    `bind-key a` into `~/.tmux.conf`; `pier reap` and sidebar alone-checks
+    treat both `@pier=1` and `@pier=alerts` as managed panels.
+
 ## 1.4.1 — 2026-11-24
 
 - **Readable status bar on default green tmux theme.**

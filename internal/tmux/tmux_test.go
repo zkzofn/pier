@@ -1,6 +1,9 @@
 package tmux
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestPickMostRecentClient(t *testing.T) {
 	out := "/dev/ttys002\tterminal\t1784176097\n" +
@@ -67,5 +70,40 @@ func TestIsGreenBg(t *testing.T) {
 		if IsGreenBg(bg) {
 			t.Errorf("IsGreenBg(%q) = true, want false", bg)
 		}
+	}
+}
+
+func TestParsePanesRoles(t *testing.T) {
+	out := strings.Join([]string{
+		"s1\t0\t0\t%1\tpier\t/dev/a\t1\t0\t1",
+		"s1\t0\t1\t%2\tclaude\t/dev/a\t1\t1\t",
+		"s1\t0\t2\t%3\tpier\t/dev/a\t1\t0\talerts",
+	}, "\n")
+	panes := ParsePanes(out)
+	if len(panes) != 3 {
+		t.Fatalf("got %d panes, want 3", len(panes))
+	}
+	if !panes[0].Sidebar || panes[0].Role != RoleSidebar {
+		t.Errorf("pane 0 = %+v, want Sidebar=true Role=1", panes[0])
+	}
+	if panes[1].Sidebar || panes[1].Role != "" {
+		t.Errorf("pane 1 = %+v, want Sidebar=false Role=\"\"", panes[1])
+	}
+	if !panes[2].Sidebar || panes[2].Role != RoleAlerts {
+		t.Errorf("pane 2 = %+v, want Sidebar=true Role=alerts", panes[2])
+	}
+}
+
+func TestSidebarOnlySessionsIncludesAlertsPane(t *testing.T) {
+	panes := ParsePanes(strings.Join([]string{
+		"dead\t0\t0\t%1\tpier\t/dev/a\t1\t0\t1",
+		"dead\t0\t1\t%2\tpier\t/dev/a\t1\t0\talerts",
+		"alive\t0\t0\t%3\tpier\t/dev/b\t1\t0\t1",
+		"alive\t0\t1\t%4\tclaude\t/dev/b\t1\t1\t",
+		"alive\t0\t2\t%5\tpier\t/dev/b\t1\t0\talerts",
+	}, "\n"))
+	got := SidebarOnlySessions(panes)
+	if len(got) != 1 || got[0] != "dead" {
+		t.Errorf("SidebarOnlySessions = %v, want [dead]", got)
 	}
 }
