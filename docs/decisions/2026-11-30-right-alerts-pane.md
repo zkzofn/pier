@@ -26,3 +26,13 @@
   2. **자동 표시 / 자동 숨김**: 액션이 필요한 알람이 1건 이상 생기면 활성 세션 우측에 패널을 자동으로 띄우고(`@pier_alerts` 음소거 상태가 아닐 때), 해당 액션을 처리하거나 해제해 0건이 되면 우측 패널이 자동으로 종료·사라진다.
   3. **여러 줄 요약 카드**: 1줄로 자르지 않고 여러 줄 래핑으로 필요한 액션의 핵심(도구명/명령/질문/에러 요약)을 보여준다. 카드 아무 곳이나 클릭(또는 `Enter`)하면 해당 세션/패인으로 이동한다.
   4. **`agy` 질문 대기 감지**: 공식 훅(`Stop` 비정상 종료)과 함께, `working` 상태인 `agy` 패인의 `transcriptPath` 끝부분에서 마지막 스텝이 `PLANNER_RESPONSE`의 `ask_question` 호출인 경우를 감지해 질문 요약을 띄우고 응답 완료 시 자동 해제한다.
+
+## 갱신 (2026-12-01): `waiting` 턴 텍스트 질문 감지 + `transcript.jsonl` 우선 읽기 + `claude` 배지
+- **실측 발견**:
+  1. `agy --dangerously-skip-permissions` / Claude `bypassPermissions` 환경에서는 도구 승인 훅(`PermissionRequest`)이 거의 발생하지 않고, 대부분의 사용자 액션 요청이 `waiting` 턴(`Stop`) 끝의 일반 텍스트 확인 질문(예: `"...까지 실행할까요?"`) 형태로 발생했다.
+  2. `agy` 훅 페이로드의 `transcriptPath`가 경량 `transcript.jsonl` 대신 대용량 `transcript_full.jsonl`을 가리키는 경우가 있어, 끝 64 KB만 읽으면 마지막 스텝이 잘릴 위험이 있었다.
+- **확정 변경**:
+  1. **`transcript.jsonl` 우선 읽기 + 256 KB 꼬리 버퍼**: `transcript_full.jsonl` 경로가 들어오면 같은 디렉토리의 `transcript.jsonl` 존재 여부를 먼저 확인해 사용한다.
+  2. **`waiting` 턴 마지막 어시스턴트 응답 질문 감지**: `agy`/`claude` 모두 `waiting` 상태에서 코드 블록을 제외한 마지막 문단이 질문(`?`/`？`)이나 명시적 확인/선택 요청이면 `? question` 카드를 우측 패널에 자동 노출한다.
+  3. **`DismissedTS` 기반 `d` 해제**: `d` 키로 질문/에러 카드를 해제하면 현재 턴의 타임스탬프를 `dismissedTs`로 저장해 같은 턴이 재노출되지 않게 하고, 새 프롬프트나 다음 `Stop` 시 초기화한다.
+  4. **배지 표기**: 사이드바·알림 카드의 Claude Code 축약 태그를 `cl:`에서 `claude:`로 변경한다.

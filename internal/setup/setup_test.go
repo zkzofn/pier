@@ -21,7 +21,21 @@ func TestTmuxConfCreatesAndSkips(t *testing.T) {
 		t.Errorf("want added, got %q", msg)
 	}
 	data, _ := os.ReadFile(path)
-	for _, want := range []string{markerBegin, markerEnd, self + " ensure", self + ` status "#{pane_current_path}" "#{session_name}" "#{pane_id}" "#{client_width}"`, "status-right-length 140", "bind-key N display-popup", "set -g detach-on-destroy off", self + ` reap"'`, self + ` toggle --alerts"`} {
+	for _, want := range []string{
+		markerBegin,
+		markerEnd,
+		self + " ensure",
+		"status-left-length 80",
+		self + ` status --left "#{pane_current_path}" "#{session_name}" "#{pane_id}" "#{client_width}"`,
+		"window-status-format '#{?#{==:#{session_windows},1},,#I:#W#F}'",
+		"window-status-current-format '#{?#{==:#{session_windows},1},,#I:#W#F}'",
+		"status-right-length 100",
+		self + ` status --right "#{session_name}" "#{pane_id}" "#{client_width}"`,
+		"bind-key N display-popup",
+		"set -g detach-on-destroy off",
+		self + ` reap"'`,
+		self + ` toggle --alerts"`,
+	} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("config missing %q", want)
 		}

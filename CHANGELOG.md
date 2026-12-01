@@ -8,6 +8,31 @@ Versions 0.5.0 – 0.8.0, 0.10.0 and 0.11.0 shipped as commits only — they wer
 never cut as GitHub releases, which is why the Releases page jumps from 0.9.0
 to 1.0.0.
 
+## 1.5.1 — 2026-12-01
+
+- **Waiting-turn question detection & compact transcript reading.**
+  - When a `waiting` turn (`Stop`) ends with a plain-text question or
+    confirmation/selection prompt (ignoring fenced code blocks) in either
+    Antigravity (`agy`) or Claude Code transcripts, the action alerts panel
+    surfaces a `? question` card automatically so `bypassPermissions` /
+    `--dangerously-skip-permissions` sessions still alert when waiting for your
+    answer.
+  - Pressing `d` in the alerts panel now dismisses both `error` and `question`
+    cards for the current turn (`dismissedTs` in pane state prevents re-showing
+    until a new turn starts).
+  - Prefers compact sibling `transcript.jsonl` over `transcript_full.jsonl` when
+    present and expands the tail read buffer to 256 KB so `agy` `ask_question`
+    and waiting-turn checks never truncate on long tool steps.
+- **`claude:` badge in multi-agent views.**
+  - Displays `claude:` instead of `cl:` when multiple agent CLIs run together.
+- **Split tmux status bar & cleaner window line.**
+  - Moves `path ⎇ branch` to `status-left` (`pier status --left`, keeping the
+    session's representative workspace path even when a pier sidebar/alerts
+    pane has focus) and keeps active agent usage + clock on `status-right`
+    (`pier status --right`).
+  - Hides tmux's default `#I:#W#F` (`0:agy*` / `0:2.1.332*`) window text when a
+    session has a single window, showing it automatically when 2+ windows open.
+
 ## 1.5.0 — 2026-11-30
 
 - **Action-only auto-show / auto-hide right alerts panel (`pier alerts`, `prefix+a`).**

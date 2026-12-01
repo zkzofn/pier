@@ -24,7 +24,7 @@ import (
 	"pier/internal/usage"
 )
 
-const version = "1.5.0"
+const version = "1.5.1"
 
 const usageText = `pier %s — a sidebar for AI coding sessions (claude, agy, codex, grok), inside tmux
 
@@ -57,8 +57,12 @@ usage:
   pier statusline <agent> [--wrap <cmd>]
                               cache agent statusLine quota JSON from stdin
                               (optionally wrapping an existing script)
+  pier status --left <path> [session] [pane] [width]
+                              print "path ⎇ branch" for tmux status-left
+  pier status --right [session] [pane] [width]
+                              print active agent usage for tmux status-right
   pier status <path> [session] [pane] [width]
-                              print usage + "path ⎇ branch" for tmux status-right
+                              legacy combined status-right output
   pier version              print version
 `
 
@@ -192,20 +196,57 @@ func subcommand(args []string) error {
 			printUsage()
 			os.Exit(2)
 		}
-		var session, paneID string
-		width := 120
-		if len(args) >= 3 {
-			session = args[2]
-		}
-		if len(args) >= 4 {
-			paneID = args[3]
-		}
-		if len(args) >= 5 {
-			if w, err := strconv.Atoi(args[4]); err == nil && w > 0 {
-				width = w
+		switch args[1] {
+		case "--left":
+			if len(args) < 3 {
+				printUsage()
+				os.Exit(2)
 			}
+			var session, paneID string
+			width := 120
+			if len(args) >= 4 {
+				session = args[3]
+			}
+			if len(args) >= 5 {
+				paneID = args[4]
+			}
+			if len(args) >= 6 {
+				if w, err := strconv.Atoi(args[5]); err == nil && w > 0 {
+					width = w
+				}
+			}
+			fmt.Print(statusLeftLine(args[2], session, paneID, width))
+		case "--right":
+			var session, paneID string
+			width := 120
+			if len(args) >= 3 {
+				session = args[2]
+			}
+			if len(args) >= 4 {
+				paneID = args[3]
+			}
+			if len(args) >= 5 {
+				if w, err := strconv.Atoi(args[4]); err == nil && w > 0 {
+					width = w
+				}
+			}
+			fmt.Print(statusRightUsageLine(session, paneID, width))
+		default:
+			var session, paneID string
+			width := 120
+			if len(args) >= 3 {
+				session = args[2]
+			}
+			if len(args) >= 4 {
+				paneID = args[3]
+			}
+			if len(args) >= 5 {
+				if w, err := strconv.Atoi(args[4]); err == nil && w > 0 {
+					width = w
+				}
+			}
+			fmt.Print(statusLine(args[1], session, paneID, width))
 		}
-		fmt.Print(statusLine(args[1], session, paneID, width))
 	}
 	return nil
 }
@@ -284,8 +325,52 @@ func doneCmd() error {
 	return tmux.KillSession(cur)
 }
 
+// statusLeftLine renders a colored "path ⎇ branch" fragment for tmux status-left.
+func statusLeftLine(path, session, paneID string, width int) string {
+	effPath := path
+	if session != "" && paneID != "" {
+		if panes, err := tmux.ListPanes(); err == nil {
+			cfg, _ := onboard.Load(onboard.ConfigPath())
+			effPath = effectivePath(panes, path, session, paneID, cfg.Agents)
+		}
+	}
+	short := discover.ShortPath(effPath)
+	if width > 0 && width < 80 {
+		home, _ := os.UserHomeDir()
+		if effPath != home {
+			base := filepath.Base(effPath)
+			if base != "" && base != "." {
+				short = base
+			}
+		}
+	}
+	branch := discover.GitBranch(effPath)
+	return formatStatusLeft(short, branch, tmux.IsGreenBg(tmux.StatusBg()))
+}
+
+// statusRightUsageLine renders active agent usage for tmux status-right.
+func statusRightUsageLine(session, paneID string, width int) string {
+	now := time.Now()
+	compact := width > 0 && width < 100
+	var usageFrag string
+
+	if session != "" {
+		if panes, err := tmux.ListPanes(); err == nil {
+			cfg, _ := onboard.Load(onboard.ConfigPath())
+			ag := activeSessionAgent(panes, session, paneID, cfg.Agents)
+			if ag != "" {
+				home, _ := os.UserHomeDir()
+				if snap, ok := usage.Load(usage.Dir(), home, ag, now); ok {
+					usageFrag = usage.FormatTmux(snap, now, compact)
+				}
+			}
+		}
+	}
+	return formatStatusUsage(usageFrag, tmux.IsGreenBg(tmux.StatusBg()))
+}
+
 // statusLine renders active agent usage (when an agent runs in session) plus
-// a colored "path ⎇ branch" fragment for tmux status-right.
+// a colored "path ⎇ branch" fragment for legacy single-arg tmux status-right.
 func statusLine(path, session, paneID string, width int) string {
 	now := time.Now()
 	compact := width > 0 && width < 100
@@ -318,21 +403,57 @@ func statusLine(path, session, paneID string, width int) string {
 	return formatStatusRight(usageFrag, short, branch, tmux.IsGreenBg(tmux.StatusBg()))
 }
 
-func formatStatusRight(usageFrag, short, branch string, darkPill bool) string {
-	loc := fmt.Sprintf("#[fg=cyan]%s#[default]", short)
-	if branch != "-" {
-		loc = fmt.Sprintf("#[fg=cyan]%s #[fg=green]⎇ %s#[default]", short, branch)
+func formatLocation(short, branch string) string {
+	if branch != "-" && branch != "" {
+		return fmt.Sprintf("#[fg=cyan]%s #[fg=green]⎇ %s#[default]", short, branch)
 	}
-	out := loc
-	if usageFrag != "" {
-		out = usageFrag + " #[fg=colour244]│#[default] " + loc
-	}
-	if !darkPill {
+	return fmt.Sprintf("#[fg=cyan]%s#[default]", short)
+}
+
+func wrapDarkPill(out string, darkPill bool) string {
+	if out == "" || !darkPill {
 		return out
 	}
 	inner := strings.TrimSuffix(out, "#[default]")
 	inner = strings.ReplaceAll(inner, "#[default]", "#[fg=default,nobold]")
 	return "#[bg=colour235] " + inner + " #[default]"
+}
+
+func formatStatusLeft(short, branch string, darkPill bool) string {
+	return wrapDarkPill(formatLocation(short, branch), darkPill)
+}
+
+func formatStatusUsage(usageFrag string, darkPill bool) string {
+	if usageFrag == "" {
+		return ""
+	}
+	return wrapDarkPill(usageFrag, darkPill)
+}
+
+func formatStatusRight(usageFrag, short, branch string, darkPill bool) string {
+	loc := formatLocation(short, branch)
+	out := loc
+	if usageFrag != "" {
+		out = usageFrag + " #[fg=colour244]│#[default] " + loc
+	}
+	return wrapDarkPill(out, darkPill)
+}
+
+// effectivePath returns the representative pane's path when paneID belongs to a
+// sidebar/alerts panel so status-left keeps showing the workspace path while
+// a pier panel is focused.
+func effectivePath(panes []tmux.Pane, path, session, paneID string, custom []agent.Spec) string {
+	if session != "" && paneID != "" {
+		for _, p := range panes {
+			if p.ID == paneID && p.Sidebar {
+				if rep, ok := discover.RepresentativeWithCustom(panes, session, custom); ok && rep.Path != "" {
+					return rep.Path
+				}
+				break
+			}
+		}
+	}
+	return path
 }
 
 func activeSessionAgent(panes []tmux.Pane, session, paneID string, custom []agent.Spec) string {

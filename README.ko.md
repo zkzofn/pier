@@ -19,10 +19,10 @@
  [session]    [claude 5h:82% | ~/dev/web (feat/search) 13:53]
 ```
 
-- **사이드바**: 실행 중인 모든 AI CLI 인스턴스(`claude`, `agy`, `codex`, `grok` 및 `~/.config/pier/config.json`의 커스텀 `agents`)를 워크트리(경로+브랜치)별로 그룹핑. 항목 이름은 현재 프롬프트 또는 대화 제목(없으면 tmux 세션명). 여러 종류의 에이전트가 함께 돌면 행 앞에 짧은 구분 배지(`cl:`, `agy:`, `cdx:`, `grk:`)가 붙는다. 목록이 길어지면 마우스 휠이나 `j`/`k`로 스크롤. 에이전트 pane이 하나도 없는 세션도 `$`로 함께 표시 — 터미널 세션도 목록에서 보이고 점프된다
+- **사이드바**: 실행 중인 모든 AI CLI 인스턴스(`claude`, `agy`, `codex`, `grok` 및 `~/.config/pier/config.json`의 커스텀 `agents`)를 워크트리(경로+브랜치)별로 그룹핑. 항목 이름은 현재 프롬프트 또는 대화 제목(없으면 tmux 세션명). 여러 종류의 에이전트가 함께 돌면 행 앞에 짧은 구분 배지(`claude:`, `agy:`, `cdx:`, `grk:`)가 붙는다. 목록이 길어지면 마우스 휠이나 `j`/`k`로 스크롤. 에이전트 pane이 하나도 없는 세션도 `$`로 함께 표시 — 터미널 세션도 목록에서 보이고 점프된다
 - **상태 아이콘**: `●` 작업중 / `○` 입력 대기 / `!` 권한 승인 대기 / `·` 미확인 / `$` 터미널 세션(일반 셸)
 - **점프**: 항목을 마우스로 클릭 → 다른 tmux 세션이어도 바로 전환
-- **status bar**: 우측에 현재 보고 있는 세션의 활성 에이전트 잔여 사용량(`claude` `5h`/`7d`, `agy` `5h`/`7d`/`Argon`, `codex` `5h`/`7d`)과 현재 pane의 경로 + git 브랜치 상시 표시 (detached HEAD는 `detached@sha`)
+- **status bar**: 좌측(`status-left`)에 현재 pane의 경로 + git 브랜치(detached HEAD는 `detached@sha`), 우측(`status-right`)에 활성 에이전트 잔여 사용량(`claude` `5h`/`7d`, `agy` `5h`/`7d`/`Argon`, `codex` `5h`/`7d`) + 시각 표시. 세션 내 윈도우가 1개뿐이면 기본 `0:agy*` 창 표시는 자동으로 숨긴다
 - **자동 부착**: 세션에 attach하거나 전환하면 사이드바가 알아서 생긴다
 - **`pier`가 입구**: tmux 밖에서는 picker가 뜨고 고른 세션에 그대로 attach, tmux 안에서는 설정된 기본 에이전트(`pier agent`)가 현재 pane에서 실행된다. `pier -r` 같은 인자는 그대로 기본 에이전트에 전달. 최초 실행 때 tmux·에이전트 hooks(`~/.claude/settings.json`, `~/.gemini/config/hooks.json`)·`statusLine` 사용량 캐시 배선과 기본 에이전트 선택을 진행하고, 이미 `config.json`이 있지만 `agent`가 비어 있는 기존 사용자에게도 다음 `pier` 실행 때 1회 기본 에이전트 선택을 제안한다. 하루에 한 번 Homebrew tap에 새 버전이 있는지 확인해 업그레이드를 제안한다
 - **새 세션 생성**: `+ new session` 클릭, 사이드바에서 `n`, 또는 아무 데서나 `prefix+N` — picker는 실행 중인 세션을 맨 위에 먼저 보여주고(지금 있는 세션이 `▌` 표시로 가장 위), 그 아래 디렉토리 목록(`~/dev/*`, 과거 Claude Code 경로, Antigravity 기록)이 온다. picker는 만들기만 하고 전환은 하지 않는다(전환은 사이드바 몫): `^A`로 설치된 에이전트(`claude`, `agy`, `codex`, `grok`, 커스텀 `agents`)를 순환 전환하고, 실행 중 세션 행에서 `Enter`는 그 세션의 디렉토리에 에이전트 세션을 하나 더, 디렉토리 행에서 `Enter`는 그 경로에 새로 — 이름은 디렉토리를 따르고, 이미 있으면 `-2`, `-3`, … 이 붙는다. `Enter` 대신 `^S`를 누르면 그 행에 터미널 세션(일반 셸) — pane 분할이나 새 윈도우 없이 터미널이 필요할 때. picker의 키는 popup이 떠 있는 동안 그대로 누른다(prefix 불필요). 모든 키는 `▸` 커서가 가리키는 행에 작용하며, 커서는 현재 세션에서 시작하므로 `prefix+N` `Enter`가 곧 "여기에 에이전트 하나 더"다. tmux 밖 일반 터미널에서는 그냥 `pier`로 같은 picker가 뜨고, 거기서는 실행 중 세션 행의 `Enter`가 그 세션에 attach한다
@@ -108,8 +108,12 @@ set -g mouse on
 set -g detach-on-destroy off
 
 set -g status-interval 5
-set -g status-right-length 140
-set -g status-right '#(~/.local/bin/pier status "#{pane_current_path}" "#{session_name}" "#{pane_id}" "#{client_width}") %H:%M '
+set -g status-left-length 80
+set -g status-left '#(~/.local/bin/pier status --left "#{pane_current_path}" "#{session_name}" "#{pane_id}" "#{client_width}") '
+set -g window-status-format '#{?#{==:#{session_windows},1},,#I:#W#F}'
+set -g window-status-current-format '#{?#{==:#{session_windows},1},,#I:#W#F}'
+set -g status-right-length 100
+set -g status-right '#(~/.local/bin/pier status --right "#{session_name}" "#{pane_id}" "#{client_width}") %H:%M '
 
 # attach·세션 전환 시 사이드바 자동 생성 (이미 있으면 no-op)
 set-hook -g client-attached 'run-shell "~/.local/bin/pier ensure"'
@@ -198,7 +202,7 @@ hooks나 `statusLine` 없이도 사이드바·점프·경로/브랜치 status ba
 | pier 업데이트 | `pier upgrade` (또는 `brew upgrade zkzofn/tap/pier`) |
 | 단축키 치트시트 | 사이드바 하단 `? help` 클릭, 또는 사이드바 포커스에서 `?` — 아무 키나 누르면 닫힘 |
 | 사이드바 열기/닫기 | `prefix + g`, 또는 `pier toggle` |
-| 액션 알림 패널 (자동 표시/숨김) | 승인 요청·질문 대기(`ask_question`)·비정상 에러가 있을 때만 우측에 자동 표시되며, 카드 아무 곳이나 클릭(또는 `j`/`k` + `Enter`)해 해당 세션으로 이동하고, 처리되면 자동으로 닫힘. 에러 카드는 `d`로 해제, `prefix + a` (또는 `q` / `pier toggle --alerts`)로 자동 표시 음소거/해제 |
+| 액션 알림 패널 (자동 표시/숨김) | 승인 요청·질문 대기(`ask_question` 또는 waiting 턴 텍스트 질문)·비정상 에러가 있을 때만 우측에 자동 표시되며, 카드 아무 곳이나 클릭(또는 `j`/`k` + `Enter`)해 해당 세션으로 이동하고, 처리되면 자동으로 닫힘. 에러·질문 카드는 `d`로 해제, `prefix + a` (또는 `q` / `pier toggle --alerts`)로 자동 표시 음소거/해제 |
 | 현재 세션 끝내기 | `prefix + x` (또는 `pier done`) — 세션을 종료하고 사이드바 순서상 다음 세션으로 점프. 다른 세션이 없으면 그냥 종료. 확인 절차 없이 즉시 kill. tmux 기본 kill-pane 바인딩을 덮어씀. 세션의 마지막 pane에서 그냥 `exit`해도 같다 — 세션이 즉시 닫히고 클라이언트는 가장 최근 세션으로 옮겨간다 |
 | 강제 새로고침 | 사이드바에서 `r` |
 | 사이드바 종료 | 사이드바에서 `q` |

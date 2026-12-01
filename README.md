@@ -19,10 +19,10 @@ See every running agent session at a glance — which worktree and branch each o
  [session]    [claude 5h:82% | ~/dev/web (feat/search) 13:53]
 ```
 
-- **Sidebar**: every running AI CLI instance (`claude`, `agy`, `codex`, `grok`, plus custom `agents` in `~/.config/pier/config.json`) across all tmux sessions, grouped by worktree (path + branch). Items show the current prompt or conversation title, falling back to the tmux session name. When multiple agent types run at once, rows display a compact agent badge (`cl:`, `agy:`, `cdx:`, `grk:`). Long lists scroll via mouse wheel or `j`/`k`. Sessions with no agent pane at all are listed too, marked `$` — terminal sessions stay visible and jumpable
+- **Sidebar**: every running AI CLI instance (`claude`, `agy`, `codex`, `grok`, plus custom `agents` in `~/.config/pier/config.json`) across all tmux sessions, grouped by worktree (path + branch). Items show the current prompt or conversation title, falling back to the tmux session name. When multiple agent types run at once, rows display a compact agent badge (`claude:`, `agy:`, `cdx:`, `grk:`). Long lists scroll via mouse wheel or `j`/`k`. Sessions with no agent pane at all are listed too, marked `$` — terminal sessions stay visible and jumpable
 - **Status icons**: `●` working / `○` waiting for your input / `!` waiting for permission approval / `·` unknown / `$` terminal session (a plain shell)
 - **Jump**: click an item to focus it — even across tmux sessions
-- **Status bar**: shows the current session's active agent remaining quota (`claude` `5h`/`7d`, `agy` `5h`/`7d`/`Argon`, `codex` `5h`/`7d`) alongside the current pane's path + git branch (`detached@sha` on a detached HEAD)
+- **Status bar**: shows the current pane's path + git branch (`detached@sha` on a detached HEAD) on `status-left` and the current session's active agent remaining quota (`claude` `5h`/`7d`, `agy` `5h`/`7d`/`Argon`, `codex` `5h`/`7d`) on `status-right`, while hiding tmux's `0:agy*` window text when a session has only one window
 - **Auto-attach**: the sidebar appears on its own when you attach to or switch into a session
 - **`pier` is the front door**: outside tmux it opens the picker and attaches to whatever you pick; inside tmux it runs your configured default agent (`pier agent`) in the current pane; `pier -r` and friends pass straight through to the default agent. The first run offers to wire tmux, agent hooks (`~/.claude/settings.json`, `~/.gemini/config/hooks.json`), and `statusLine` quota caching, and lets you choose a default agent (`claude`, `agy`, `codex`, `grok`); existing configs with no `agent` set yet prompt once on the next `pier` start. Once a day it checks the Homebrew tap for a newer pier and offers to upgrade
 - **New session**: click `+ new session`, press `n` in the sidebar, or `prefix+N` from anywhere — the picker lists your running sessions first, the one you are in on top and marked `▌`, then directories (`~/dev/*`, past Claude Code paths, and Antigravity history). It creates, it never switches (that is the sidebar's job): `Enter` on a running session starts another agent session in that session's directory, `Enter` on a directory starts one there — named after the directory, with a `-2`, `-3`, … suffix when the name is taken. Press `^A` to cycle between installed agents (`claude`, `agy`, `codex`, `grok`, or custom `agents`), or `^S` instead of `Enter` to start a terminal session (a plain shell) at the row. Picker keys are pressed inside the popup itself, no prefix, and every key acts on the highlighted `▸` row; the cursor starts on your current session, so `prefix+N` `Enter` is "one more agent here". Outside tmux, plain `pier` opens the same picker in your terminal, where `Enter` on a running session attaches to it instead
@@ -109,8 +109,12 @@ set -g mouse on
 set -g detach-on-destroy off
 
 set -g status-interval 5
-set -g status-right-length 140
-set -g status-right '#(~/.local/bin/pier status "#{pane_current_path}" "#{session_name}" "#{pane_id}" "#{client_width}") %H:%M '
+set -g status-left-length 80
+set -g status-left '#(~/.local/bin/pier status --left "#{pane_current_path}" "#{session_name}" "#{pane_id}" "#{client_width}") '
+set -g window-status-format '#{?#{==:#{session_windows},1},,#I:#W#F}'
+set -g window-status-current-format '#{?#{==:#{session_windows},1},,#I:#W#F}'
+set -g status-right-length 100
+set -g status-right '#(~/.local/bin/pier status --right "#{session_name}" "#{pane_id}" "#{client_width}") %H:%M '
 
 # Auto-create the sidebar on attach / session switch (no-op if it exists)
 set-hook -g client-attached 'run-shell "~/.local/bin/pier ensure"'
@@ -199,7 +203,7 @@ Once a day, on a `pier` start, pier checks the Homebrew tap for a newer version 
 | Update pier | `pier upgrade` (or `brew upgrade zkzofn/tap/pier`) |
 | Key cheatsheet | Click `? help` at the bottom of the sidebar, or `?` with it focused — any key closes the popup |
 | Show/hide the sidebar | `prefix + g`, or `pier toggle` |
-| Action alerts panel (auto-show/hide) | Appears on the right only when a session needs approval, a question answer (`ask_question`), or stopped with an error. Click anywhere on a card (`j`/`k` + `Enter`) to jump to that pane, `d` to dismiss an error card, and it auto-hides once resolved. `prefix + a` (or `q` / `pier toggle --alerts`) mutes or unmutes auto-show |
+| Action alerts panel (auto-show/hide) | Appears on the right only when a session needs approval, a question answer (`ask_question` or waiting-turn question), or stopped with an error. Click anywhere on a card (`j`/`k` + `Enter`) to jump to that pane, `d` to dismiss an error/question card, and it auto-hides once resolved. `prefix + a` (or `q` / `pier toggle --alerts`) mutes or unmutes auto-show |
 | Finish the current session | `prefix + x` (or `pier done`) — kills the session and jumps to the next one in sidebar order; with no other session it just exits. No confirmation — the kill is immediate. Overrides tmux's default kill-pane binding. Plain `exit` in a session's last pane does the same: the session closes at once and your client moves to the most recently used one |
 | Force refresh | `r` in the sidebar |
 | Quit the sidebar | `q` in the sidebar |

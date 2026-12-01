@@ -347,21 +347,36 @@ func TestRecordStopErrorAndRecoveryAndClearAlert(t *testing.T) {
 		t.Fatalf("MAX_INVOCATIONS should mark error: %+v", st)
 	}
 
-	// ClearAlert dismisses the error card without needing a new prompt.
-	if err := ClearAlert(dir, "%90"); err != nil {
+	// ClearAlert dismisses the error card and records DismissedTS without needing a new prompt.
+	if err := ClearAlert(dir, "%90", 5000); err != nil {
 		t.Fatal(err)
 	}
 	st = ReadAll(dir)["%90"]
-	if st.Error || st.Alert != "" || st.AlertKind != "" {
-		t.Fatalf("ClearAlert should clear error alert: %+v", st)
+	if st.Error || st.Alert != "" || st.AlertKind != "" || st.DismissedTS != 5000 {
+		t.Fatalf("ClearAlert should clear error alert and record dismissedTs: %+v", st)
 	}
 
-	// USER_CANCELED and NO_TOOL_CALL are normal stops, not errors.
+	// USER_CANCELED and NO_TOOL_CALL are normal stops, not errors, and reset DismissedTS for the new turn.
 	if err := Record(dir, "stop", []byte(`{"conversationId":"c1","terminationReason":"USER_CANCELED"}`)); err != nil {
 		t.Fatal(err)
 	}
 	st = ReadAll(dir)["%90"]
-	if st.Error || st.AlertKind != "" || st.Alert != "" {
-		t.Fatalf("USER_CANCELED should not mark error: %+v", st)
+	if st.Error || st.AlertKind != "" || st.Alert != "" || st.DismissedTS != 0 {
+		t.Fatalf("USER_CANCELED should not mark error and should reset DismissedTS: %+v", st)
+	}
+
+	// Dismissing a transcript question (with no Alert fields set) still stores DismissedTS,
+	// and a subsequent user-prompt-submit resets it.
+	if err := ClearAlert(dir, "%90", 6000); err != nil {
+		t.Fatal(err)
+	}
+	if st = ReadAll(dir)["%90"]; st.DismissedTS != 6000 {
+		t.Fatalf("expected DismissedTS=6000, got %+v", st)
+	}
+	if err := Record(dir, "user-prompt-submit", []byte(`{"conversationId":"c1","lastUserInput":"네"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if st = ReadAll(dir)["%90"]; st.DismissedTS != 0 {
+		t.Fatalf("user-prompt-submit should reset DismissedTS, got %+v", st)
 	}
 }

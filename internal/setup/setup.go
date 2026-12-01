@@ -159,8 +159,12 @@ func tmuxBlock(self string) string {
 		// client.
 		"set -g detach-on-destroy off",
 		"set -g status-interval 5",
-		"set -g status-right-length 140",
-		`set -g status-right '#(` + self + ` status "#{pane_current_path}" "#{session_name}" "#{pane_id}" "#{client_width}") %H:%M '`,
+		"set -g status-left-length 80",
+		`set -g status-left '#(` + self + ` status --left "#{pane_current_path}" "#{session_name}" "#{pane_id}" "#{client_width}") '`,
+		`set -g window-status-format '#{?#{==:#{session_windows},1},,#I:#W#F}'`,
+		`set -g window-status-current-format '#{?#{==:#{session_windows},1},,#I:#W#F}'`,
+		"set -g status-right-length 100",
+		`set -g status-right '#(` + self + ` status --right "#{session_name}" "#{pane_id}" "#{client_width}") %H:%M '`,
 		`set-hook -g client-attached 'run-shell "` + self + ` ensure"'`,
 		`set-hook -g client-session-changed 'run-shell "` + self + ` ensure"'`,
 		// the moment a pane dies, kill any session left holding only a

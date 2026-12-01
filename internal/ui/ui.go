@@ -566,7 +566,7 @@ func (m Model) itemLabel(p tmux.Pane, dup bool) string {
 func shortAgentTag(ag string) string {
 	switch ag {
 	case "claude":
-		return "cl"
+		return "claude"
 	case "agy":
 		return "agy"
 	case "codex":

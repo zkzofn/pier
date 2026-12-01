@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	reflowansi "github.com/muesli/reflow/ansi"
 
+	"pier/internal/alerts"
 	"pier/internal/state"
 	"pier/internal/tmux"
 )
@@ -81,10 +82,13 @@ func TestAlertsOnlyShowsActionableCardsAndWrapsSummary(t *testing.T) {
 			t.Errorf("non-actionable session %q must not appear:\n%s", hidden, v)
 		}
 	}
-	for _, want := range []string{"approve · Bash", "--force-with-lease", "question", "error", "15s", "1m", "30s"} {
+	for _, want := range []string{"claude:current", "claude:api", "agy:web", "approve · Bash", "--force-with-lease", "question", "error", "15s", "1m", "30s"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("expected %q in multi-line action cards:\n%s", want, v)
 		}
+	}
+	if strings.Contains(v, "cl:current") || strings.Contains(v, "cl:api") {
+		t.Errorf("must use claude: prefix, not cl::\n%s", v)
 	}
 	for _, line := range strings.Split(v, "\n") {
 		if w := lipgloss.Width(line); w > 29 {
@@ -229,5 +233,40 @@ func TestFormatAge(t *testing.T) {
 		if got := formatAge(now, tc.ts); got != tc.want {
 			t.Errorf("formatAge(%d) = %q, want %q", tc.ts, got, tc.want)
 		}
+	}
+}
+
+func TestAlertsDismissQuestionClearsAndRecordsDismissedTS(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", xdg)
+	t.Setenv("TMUX_PANE", "%51")
+	if err := state.Record(state.Dir(), "stop", []byte(`{"conversationId":"c-q"}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	home := t.TempDir()
+	m := AlertsModel{
+		home:   home,
+		width:  tmux.AlertsWidth,
+		height: 20,
+		panes:  []tmux.Pane{{ID: "%51", Session: "dev-4", Command: "agy"}},
+	}
+	m.items = []alerts.Item{{
+		Pane:    tmux.Pane{ID: "%51", Session: "dev-4", Command: "agy"},
+		Session: "dev-4",
+		Agent:   "agy",
+		Kind:    alerts.KindQuestion,
+		Summary: "push 할까요?",
+		TS:      1796050418,
+	}}
+	m.cursor = -1
+
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	if cmd == nil {
+		t.Fatal("expected refreshAlerts cmd after pressing d on question card")
+	}
+	st := state.ReadAll(state.Dir())["%51"]
+	if st.DismissedTS != 1796050418 {
+		t.Fatalf("DismissedTS = %d, want 1796050418", st.DismissedTS)
 	}
 }

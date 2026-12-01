@@ -158,8 +158,8 @@ func TestSidebarScrollAndMultiAgentTags(t *testing.T) {
 		t.Fatal("expected multiAgent = true when claude and agy coexist")
 	}
 	v := m.View()
-	if !strings.Contains(v, "cl: a1") || !strings.Contains(v, "agy: a2") {
-		t.Errorf("multi-agent view should show cl:/agy: tags:\n%s", v)
+	if !strings.Contains(v, "claude: a1") || !strings.Contains(v, "agy: a2") {
+		t.Errorf("multi-agent view should show claude:/agy: tags:\n%s", v)
 	}
 	if strings.Contains(v, "? help") {
 		t.Errorf("with height=6, bottom help row should be clipped before scrolling:\n%s", v)

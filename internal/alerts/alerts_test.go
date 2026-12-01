@@ -52,7 +52,7 @@ func TestCollectFiltersAndSortsOnlyActionable(t *testing.T) {
 	}
 }
 
-func TestCollectAgyAskQuestionFromTranscript(t *testing.T) {
+func TestCollectAgyAskQuestionFromTranscriptAndSiblingResolution(t *testing.T) {
 	home := t.TempDir()
 	sid := "conv-ask-1"
 	logDir := filepath.Join(home, ".gemini", "antigravity-cli", "brain", sid, ".system_generated", "logs")
@@ -60,21 +60,26 @@ func TestCollectAgyAskQuestionFromTranscript(t *testing.T) {
 		t.Fatal(err)
 	}
 	transcript := filepath.Join(logDir, "transcript.jsonl")
+	fullTranscript := filepath.Join(logDir, "transcript_full.jsonl")
 
-	// Live agy stores ask_question args.questions as a JSON string.
+	// Live agy stores ask_question args.questions as a JSON string, and hook may point at transcript_full.jsonl.
 	stepAsk := `{"step_index":10,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-30T10:00:00Z","tool_calls":[{"name":"ask_question","args":{"questions":"[{\"question\":\"어느 배치 방식을 원하시나요?\"},{\"question\":\"알림 정렬은요?\"}]"}}]}` + "\n"
 	if err := os.WriteFile(transcript, []byte(stepAsk), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Put an unrelated old line in transcript_full.jsonl to prove compact transcript.jsonl is preferred.
+	if err := os.WriteFile(fullTranscript, []byte(`{"step_index":1,"type":"GENERIC"}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	panes := []tmux.Pane{{ID: "%12", Session: "pier", Command: "agy"}}
 	states := map[string]state.PaneState{
-		"%12": {Pane: "%12", State: state.Working, SessionID: sid, TS: 100},
+		"%12": {Pane: "%12", State: state.Working, SessionID: sid, TranscriptPath: fullTranscript, TS: 100},
 	}
 
 	got := Collect(panes, states, nil, home)
 	if len(got) != 1 {
-		t.Fatalf("expected 1 ask_question alert, got %+v", got)
+		t.Fatalf("expected 1 ask_question alert via sibling transcript.jsonl, got %+v", got)
 	}
 	if got[0].Kind != KindQuestion {
 		t.Errorf("Kind = %q, want question", got[0].Kind)
@@ -102,6 +107,127 @@ func TestCollectAgyAskQuestionFromTranscript(t *testing.T) {
 	got = Collect(panes, states, nil, home)
 	if len(got) != 1 || got[0].Summary != "진행할까요?" {
 		t.Fatalf("expected raw array question from TranscriptPath, got %+v", got)
+	}
+}
+
+func TestCollectWaitingQuestionAgyAndDismiss(t *testing.T) {
+	home := t.TempDir()
+	logDir := filepath.Join(home, ".gemini", "antigravity-cli", "brain", "conv-w1", ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(logDir, "transcript.jsonl")
+	fullTranscript := filepath.Join(logDir, "transcript_full.jsonl")
+	if err := os.WriteFile(fullTranscript, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Confirmation question after horizontal rule with markdown formatting.
+	content := `{"step_index":196,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-30T14:53:32Z","content":"3. 검증 완료\n\n---\n\n이 상태에서 **` + "`git -C ~/.claude push origin main`" + `** 까지 실행할까요?"}` + "\n"
+	if err := os.WriteFile(transcript, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	panes := []tmux.Pane{{ID: "%20", Session: "dev-4", Command: "agy"}}
+	states := map[string]state.PaneState{
+		"%20": {Pane: "%20", State: state.Waiting, SessionID: "conv-w1", TranscriptPath: fullTranscript, TS: 100},
+	}
+
+	got := Collect(panes, states, nil, home)
+	if len(got) != 1 {
+		t.Fatalf("expected 1 waiting question alert, got %+v", got)
+	}
+	wantSummary := "이 상태에서 git -C ~/.claude push origin main 까지 실행할까요?"
+	if got[0].Kind != KindQuestion || got[0].Summary != wantSummary {
+		t.Fatalf("got = %+v, want Kind=question Summary=%q", got[0], wantSummary)
+	}
+
+	// Dismissing this turn suppresses it when DismissedTS >= got[0].TS.
+	states["%20"] = state.PaneState{
+		Pane: "%20", State: state.Waiting, SessionID: "conv-w1",
+		TranscriptPath: fullTranscript, DismissedTS: got[0].TS, TS: 100,
+	}
+	if suppressed := Collect(panes, states, nil, home); len(suppressed) != 0 {
+		t.Fatalf("expected dismissed turn to stay hidden, got %+v", suppressed)
+	}
+
+	// A newer question turn (later timestamp) appears again even if DismissedTS was older.
+	newerContent := `{"step_index":198,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-30T14:55:00Z","content":"지금 바로 배포할까요?"}` + "\n"
+	if err := os.WriteFile(transcript, []byte(content+newerContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got = Collect(panes, states, nil, home)
+	if len(got) != 1 || got[0].Summary != "지금 바로 배포할까요?" {
+		t.Fatalf("newer question turn should re-surface, got %+v", got)
+	}
+}
+
+func TestCollectWaitingIgnoresNonQuestionsAndCodeBlocks(t *testing.T) {
+	home := t.TempDir()
+	logDir := filepath.Join(home, ".gemini", "antigravity-cli", "brain", "conv-done", ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(logDir, "transcript.jsonl")
+
+	// Trailing code block with '?' inside, followed by declarative closing sentence.
+	content := `{"step_index":10,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-30T15:00:00Z","content":"수정 완료했습니다.\n` + "```sh\ncurl \"https://example.com?foo=bar\"\n```" + `\n원하시면 나중에 정리하시면 됩니다."}` + "\n"
+	if err := os.WriteFile(transcript, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	panes := []tmux.Pane{{ID: "%21", Session: "dev-3", Command: "agy"}}
+	states := map[string]state.PaneState{
+		"%21": {Pane: "%21", State: state.Waiting, SessionID: "conv-done", TranscriptPath: transcript, TS: 100},
+	}
+	if got := Collect(panes, states, nil, home); len(got) != 0 {
+		t.Fatalf("declarative completion should not trigger question alert, got %+v", got)
+	}
+
+	// Code block alone containing '?' at the very end should also NOT trigger.
+	codeOnly := `{"step_index":11,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-30T15:01:00Z","content":"확인 결과입니다.\n` + "```go\nif ok {\n  // why?\n}\n```" + `"}` + "\n"
+	if err := os.WriteFile(transcript, []byte(codeOnly), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := Collect(panes, states, nil, home); len(got) != 0 {
+		t.Fatalf("question inside fenced code block must not trigger, got %+v", got)
+	}
+}
+
+func TestCollectWaitingQuestionClaude(t *testing.T) {
+	home := t.TempDir()
+	cwd := "/Users/j/dev/api"
+	projDir := filepath.Join(home, ".claude", "projects", "-Users-j-dev-api")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sid := "claude-s1"
+	transcript := filepath.Join(projDir, sid+".jsonl")
+	lines := strings.Join([]string{
+		`{"type":"user","timestamp":"2026-11-30T15:00:00Z","message":{"role":"user","content":"Check tests"}}`,
+		`{"type":"assistant","timestamp":"2026-11-30T15:00:05Z","message":{"role":"assistant","content":[{"type":"thinking","text":"..."},{"type":"text","text":"Tests passed.\n\nShould I push the branch?"}]}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(transcript, []byte(lines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	panes := []tmux.Pane{{ID: "%30", Session: "api", Command: "2.1.332"}}
+	states := map[string]state.PaneState{
+		"%30": {Pane: "%30", State: state.Waiting, SessionID: sid, CWD: cwd, TS: 100},
+	}
+	got := Collect(panes, states, nil, home)
+	if len(got) != 1 || got[0].Kind != KindQuestion || got[0].Summary != "Should I push the branch?" {
+		t.Fatalf("expected Claude waiting question, got %+v", got)
+	}
+
+	// After a non-question assistant reply following user answer, no alert fires.
+	lines += `{"type":"user","timestamp":"2026-11-30T15:01:00Z","message":{"role":"user","content":"Yes"}}` + "\n"
+	lines += `{"type":"assistant","timestamp":"2026-11-30T15:01:10Z","message":{"role":"assistant","content":[{"type":"text","text":"Pushed to origin."}]}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(lines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := Collect(panes, states, nil, home); len(got) != 0 {
+		t.Fatalf("declarative Claude reply should not trigger, got %+v", got)
 	}
 }
 

@@ -44,7 +44,10 @@ type PaneState struct {
 	// TranscriptPath records the transcript path seen in hook payloads so
 	// agy ask_question inspection can locate the exact log file.
 	TranscriptPath string `json:"transcriptPath,omitempty"`
-	TS             int64  `json:"ts"`
+	// DismissedTS suppresses transcript-based question alerts at or before
+	// this unix timestamp until a newer turn arrives.
+	DismissedTS int64 `json:"dismissedTs,omitempty"`
+	TS          int64 `json:"ts"`
 }
 
 // Root returns pier's state directory (~/.local/state/pier, honoring
@@ -276,6 +279,7 @@ func Record(dir, event string, payload []byte) error {
 	}
 	prompt, fresh := prev.LastPrompt, prev.Fresh
 	alert, alertKind, alertTool, isErr := prev.Alert, prev.AlertKind, prev.AlertTool, prev.Error
+	dismissedTS := prev.DismissedTS
 	transcriptPath := prev.TranscriptPath
 	if p.TranscriptPath != "" {
 		transcriptPath = p.TranscriptPath
@@ -288,11 +292,12 @@ func Record(dir, event string, payload []byte) error {
 		if !strings.HasPrefix(strings.TrimSpace(p.Prompt), "<task-notification") {
 			prompt, fresh = Label(p.Prompt), false
 		}
-		alert, alertKind, alertTool, isErr = "", "", "", false
+		alert, alertKind, alertTool, isErr, dismissedTS = "", "", "", false, 0
 	case "pre-tool-use", "post-tool-use":
 		alert, alertKind, alertTool, isErr = "", "", "", false
 	case "permission-request":
 		isErr = false
+		dismissedTS = 0
 		alertKind = "permission"
 		tool, detail := formatToolAlert(p.ToolName, p.ToolInput)
 		alertTool = tool
@@ -310,6 +315,7 @@ func Record(dir, event string, payload []byte) error {
 		switch p.NotificationType {
 		case "permission_prompt":
 			isErr = false
+			dismissedTS = 0
 			alertKind = "permission"
 			if prev.State != Permission || (prev.Alert == "" && prev.AlertTool == "") {
 				alertTool = ""
@@ -324,6 +330,7 @@ func Record(dir, event string, payload []byte) error {
 			}
 		case "elicitation_dialog":
 			isErr = false
+			dismissedTS = 0
 			alertKind = "question"
 			if prev.State != Permission || (prev.Alert == "" && prev.AlertTool == "") {
 				alertTool = ""
@@ -341,6 +348,7 @@ func Record(dir, event string, payload []byte) error {
 			alertKind, alertTool, alert = "", "", ""
 		}
 	case "stop":
+		dismissedTS = 0
 		if errStop, summary := stopErrorSummary(p.TerminationReason, p.Error); errStop {
 			isErr = true
 			alertKind = "error"
@@ -355,12 +363,13 @@ func Record(dir, event string, payload []byte) error {
 		// resume/fork continue an existing conversation, so a transcript
 		// title still applies; startup and /clear start with nothing.
 		fresh = p.Source != "resume" && p.Source != "fork"
-		alert, alertKind, alertTool, isErr = "", "", "", false
+		alert, alertKind, alertTool, isErr, dismissedTS = "", "", "", false, 0
 	}
 	if prev.State == st && prev.SessionID == p.SessionID &&
 		prev.LastPrompt == prompt && prev.Fresh == fresh &&
 		prev.Alert == alert && prev.AlertKind == alertKind &&
 		prev.AlertTool == alertTool && prev.Error == isErr &&
+		prev.DismissedTS == dismissedTS &&
 		prev.TranscriptPath == transcriptPath {
 		return nil
 	}
@@ -368,7 +377,7 @@ func Record(dir, event string, payload []byte) error {
 		Pane: pane, State: st, SessionID: p.SessionID, CWD: p.CWD,
 		LastPrompt: prompt, Fresh: fresh,
 		Alert: alert, AlertKind: alertKind, AlertTool: alertTool,
-		Error: isErr, TranscriptPath: transcriptPath,
+		Error: isErr, TranscriptPath: transcriptPath, DismissedTS: dismissedTS,
 		TS: time.Now().Unix(),
 	})
 }
@@ -388,9 +397,9 @@ func writePaneState(dir, path string, ps PaneState) error {
 	return os.Rename(tmp, path)
 }
 
-// ClearAlert clears any active error/alert metadata recorded for paneID so a
-// dismissed alert does not stay in the action alerts panel.
-func ClearAlert(dir, paneID string) error {
+// ClearAlert clears any active error/alert metadata recorded for paneID and
+// records dismissedTS so transcript-derived alerts for the same turn stay hidden.
+func ClearAlert(dir, paneID string, dismissedTS int64) error {
 	if paneID == "" {
 		return nil
 	}
@@ -406,14 +415,19 @@ func ClearAlert(dir, paneID string) error {
 	if err := json.Unmarshal(data, &ps); err != nil {
 		return err
 	}
-	if ps.Alert == "" && ps.AlertKind == "" && ps.AlertTool == "" && !ps.Error {
+	if dismissedTS <= 0 {
+		dismissedTS = ps.TS
+	}
+	if ps.Alert == "" && ps.AlertKind == "" && ps.AlertTool == "" && !ps.Error && ps.DismissedTS >= dismissedTS {
 		return nil
 	}
 	ps.Alert = ""
 	ps.AlertKind = ""
 	ps.AlertTool = ""
 	ps.Error = false
-	ps.TS = time.Now().Unix()
+	if dismissedTS > ps.DismissedTS {
+		ps.DismissedTS = dismissedTS
+	}
 	return writePaneState(dir, path, ps)
 }
 

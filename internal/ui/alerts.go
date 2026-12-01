@@ -201,7 +201,7 @@ func (m AlertsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "enter":
 			m.jump(m.cursor)
 		case "d":
-			if m.dismissSelectedError() {
+			if m.dismissSelected() {
 				return m, refreshAlerts
 			}
 		case "r":
@@ -247,7 +247,7 @@ func (m AlertsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *AlertsModel) dismissSelectedError() bool {
+func (m *AlertsModel) dismissSelected() bool {
 	if len(m.items) == 0 {
 		return false
 	}
@@ -259,10 +259,10 @@ func (m *AlertsModel) dismissSelectedError() bool {
 		return false
 	}
 	it := m.items[idx]
-	if it.Kind != alerts.KindError {
+	if it.Kind != alerts.KindError && it.Kind != alerts.KindQuestion {
 		return false
 	}
-	if err := state.ClearAlert(state.Dir(), it.Pane.ID); err != nil {
+	if err := state.ClearAlert(state.Dir(), it.Pane.ID, it.TS); err != nil {
 		m.err = err
 		return false
 	}

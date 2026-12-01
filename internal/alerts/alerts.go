@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"pier/internal/agent"
@@ -17,6 +18,8 @@ import (
 	"pier/internal/state"
 	"pier/internal/tmux"
 )
+
+const tailReadBytes = 256 * 1024
 
 // Kind identifies what user action an alert requires.
 type Kind string
@@ -120,6 +123,18 @@ func Collect(panes []tmux.Pane, states map[string]state.PaneState, custom []agen
 					TS:      ts,
 				})
 			}
+
+		case st.State == state.Waiting && !st.Error && !st.Fresh && st.SessionID != "":
+			if q, ts, ok := pendingWaitingQuestion(ag, st, home); ok {
+				items = append(items, Item{
+					Pane:    p,
+					Session: sessLabel,
+					Agent:   ag,
+					Kind:    KindQuestion,
+					Summary: q,
+					TS:      ts,
+				})
+			}
 		}
 	}
 
@@ -147,20 +162,65 @@ func kindTier(k Kind) int {
 	return 1
 }
 
+func resolveAgyTranscriptPath(st state.PaneState, home string) string {
+	if st.TranscriptPath != "" {
+		if filepath.Base(st.TranscriptPath) == "transcript_full.jsonl" {
+			compact := filepath.Join(filepath.Dir(st.TranscriptPath), "transcript.jsonl")
+			if _, err := os.Stat(compact); err == nil {
+				return compact
+			}
+		}
+		return st.TranscriptPath
+	}
+	if home != "" && st.SessionID != "" {
+		return filepath.Join(home, ".gemini", "antigravity-cli", "brain", st.SessionID, ".system_generated", "logs", "transcript.jsonl")
+	}
+	return ""
+}
+
+func projectSlug(cwd string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '/' || r == '.' {
+			return '-'
+		}
+		return r
+	}, cwd)
+}
+
+func resolveClaudeTranscriptPath(st state.PaneState, home string) string {
+	if st.TranscriptPath != "" {
+		if _, err := os.Stat(st.TranscriptPath); err == nil {
+			return st.TranscriptPath
+		}
+	}
+	if home == "" || st.SessionID == "" {
+		return ""
+	}
+	if st.CWD != "" {
+		p := filepath.Join(home, ".claude", "projects", projectSlug(st.CWD), st.SessionID+".jsonl")
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	matches, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", st.SessionID+".jsonl"))
+	if len(matches) > 0 {
+		return matches[0]
+	}
+	return ""
+}
+
 // pendingAgyQuestion checks whether an active Antigravity conversation's tail
 // transcript step is an unanswered ask_question tool call.
 func pendingAgyQuestion(st state.PaneState, home string) (string, int64, bool) {
-	path := st.TranscriptPath
-	if path == "" && home != "" && st.SessionID != "" {
-		path = filepath.Join(home, ".gemini", "antigravity-cli", "brain", st.SessionID, ".system_generated", "logs", "transcript.jsonl")
-	}
+	path := resolveAgyTranscriptPath(st, home)
 	if path == "" {
 		return "", 0, false
 	}
-	line := readLastLine(path, 64*1024)
-	if len(line) == 0 {
+	lines := readTailLines(path, tailReadBytes)
+	if len(lines) == 0 {
 		return "", 0, false
 	}
+	line := lines[len(lines)-1]
 
 	var rec struct {
 		Type      string `json:"type"`
@@ -181,15 +241,255 @@ func pendingAgyQuestion(st state.PaneState, home string) (string, int64, bool) {
 		if summary == "" {
 			summary = "question waiting for answer"
 		}
-		ts := st.TS
-		if rec.CreatedAt != "" {
-			if parsed, err := time.Parse(time.RFC3339, rec.CreatedAt); err == nil {
-				ts = parsed.Unix()
-			}
+		ts := parseTurnTS(rec.CreatedAt, st.TS)
+		if st.DismissedTS > 0 && st.DismissedTS >= ts {
+			return "", 0, false
 		}
 		return summary, ts, true
 	}
 	return "", 0, false
+}
+
+func pendingWaitingQuestion(ag string, st state.PaneState, home string) (string, int64, bool) {
+	switch ag {
+	case "agy":
+		path := resolveAgyTranscriptPath(st, home)
+		if path == "" {
+			return "", 0, false
+		}
+		lines := readTailLines(path, tailReadBytes)
+		for i := len(lines) - 1; i >= 0; i-- {
+			var rec struct {
+				Type      string `json:"type"`
+				CreatedAt string `json:"created_at"`
+				Content   string `json:"content"`
+				ToolCalls []struct {
+					Name string `json:"name"`
+				} `json:"tool_calls"`
+			}
+			if json.Unmarshal(lines[i], &rec) != nil {
+				continue
+			}
+			if rec.Type == "USER_INPUT" {
+				return "", 0, false
+			}
+			if rec.Type == "PLANNER_RESPONSE" && len(rec.ToolCalls) == 0 && strings.TrimSpace(rec.Content) != "" {
+				q, ok := extractActionQuestion(rec.Content)
+				if !ok {
+					return "", 0, false
+				}
+				ts := parseTurnTS(rec.CreatedAt, st.TS)
+				if st.DismissedTS > 0 && st.DismissedTS >= ts {
+					return "", 0, false
+				}
+				return q, ts, true
+			}
+		}
+
+	case "claude":
+		path := resolveClaudeTranscriptPath(st, home)
+		if path == "" {
+			return "", 0, false
+		}
+		lines := readTailLines(path, tailReadBytes)
+		for i := len(lines) - 1; i >= 0; i-- {
+			var rec struct {
+				Type        string `json:"type"`
+				Timestamp   string `json:"timestamp"`
+				IsMeta      bool   `json:"isMeta"`
+				IsSidechain bool   `json:"isSidechain"`
+				Message     struct {
+					Role    string          `json:"role"`
+					Content json.RawMessage `json:"content"`
+				} `json:"message"`
+			}
+			if json.Unmarshal(lines[i], &rec) != nil {
+				continue
+			}
+			if rec.Type == "user" && !rec.IsMeta && !rec.IsSidechain {
+				if strings.TrimSpace(extractClaudeText(rec.Message.Content)) != "" {
+					return "", 0, false
+				}
+				continue
+			}
+			if rec.Type == "assistant" {
+				text := strings.TrimSpace(extractClaudeText(rec.Message.Content))
+				if text == "" {
+					continue
+				}
+				q, ok := extractActionQuestion(text)
+				if !ok {
+					return "", 0, false
+				}
+				ts := parseTurnTS(rec.Timestamp, st.TS)
+				if st.DismissedTS > 0 && st.DismissedTS >= ts {
+					return "", 0, false
+				}
+				return q, ts, true
+			}
+		}
+	}
+	return "", 0, false
+}
+
+func extractClaudeText(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &blocks) != nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, bl := range blocks {
+		if bl.Type == "text" && strings.TrimSpace(bl.Text) != "" {
+			if b.Len() > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(bl.Text)
+		}
+	}
+	return b.String()
+}
+
+func parseTurnTS(tsStr string, fallback int64) int64 {
+	if tsStr != "" {
+		for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+			if parsed, err := time.Parse(layout, tsStr); err == nil {
+				return parsed.Unix()
+			}
+		}
+	}
+	return fallback
+}
+
+// extractActionQuestion inspects the final paragraph of an assistant reply
+// (ignoring fenced code blocks) and returns a cleaned summary if it asks a
+// question or requests confirmation/selection.
+func extractActionQuestion(content string) (string, bool) {
+	var plain []string
+	inFence := false
+	for _, raw := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(raw)
+		if strings.HasPrefix(trimmed, "```") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+		plain = append(plain, trimmed)
+	}
+
+	var rev []string
+	for i := len(plain) - 1; i >= 0; i-- {
+		line := plain[i]
+		if line == "" || isRuleLine(line) {
+			if len(rev) > 0 {
+				break
+			}
+			continue
+		}
+		cleaned := cleanMarkdownLine(line)
+		if cleaned == "" {
+			if len(rev) > 0 {
+				break
+			}
+			continue
+		}
+		rev = append(rev, cleaned)
+		if len(rev) >= 4 {
+			break
+		}
+	}
+	if len(rev) == 0 {
+		return "", false
+	}
+
+	// rev[0] is the last line of the final paragraph.
+	if !isActionPrompt(rev[0]) {
+		return "", false
+	}
+
+	para := make([]string, len(rev))
+	for i := range rev {
+		para[i] = rev[len(rev)-1-i]
+	}
+	summary := state.AlertText(strings.Join(para, " "))
+	if summary == "" {
+		return "", false
+	}
+	return summary, true
+}
+
+func isRuleLine(s string) bool {
+	if len([]rune(s)) < 3 {
+		return false
+	}
+	for _, r := range s {
+		if r != '-' && r != '─' && r != '*' && r != '_' && r != '=' {
+			return false
+		}
+	}
+	return true
+}
+
+func cleanMarkdownLine(s string) string {
+	s = strings.TrimSpace(s)
+	for {
+		switch {
+		case strings.HasPrefix(s, "#"):
+			s = strings.TrimSpace(strings.TrimLeft(s, "#"))
+		case strings.HasPrefix(s, ">"):
+			s = strings.TrimSpace(strings.TrimPrefix(s, ">"))
+		case strings.HasPrefix(s, "- "), strings.HasPrefix(s, "* "), strings.HasPrefix(s, "• "):
+			s = strings.TrimSpace(s[2:])
+		default:
+			goto donePrefix
+		}
+	}
+donePrefix:
+	s = strings.ReplaceAll(s, "**", "")
+	s = strings.ReplaceAll(s, "__", "")
+	s = strings.ReplaceAll(s, "`", "")
+	return strings.TrimSpace(s)
+}
+
+var closingActionPhrases = []string{
+	"선택해 주세요", "선택해주세요",
+	"승인해 주세요", "승인해주세요",
+	"결정해 주세요", "결정해주세요",
+	"알려 주세요", "알려주세요",
+	"답변해 주세요", "답변해주세요",
+	"진행할까요", "실행할까요", "적용할까요", "계속할까요",
+	"배포할까요", "커밋할까요", "푸시할까요",
+	"please confirm", "please choose", "please select", "please approve",
+	"let me know which", "let me know if you want",
+}
+
+func isActionPrompt(line string) bool {
+	s := strings.TrimRight(strings.TrimSpace(line), "\"')]}”’ ")
+	if s == "" {
+		return false
+	}
+	if strings.HasSuffix(s, "?") || strings.HasSuffix(s, "？") {
+		// Avoid false positives on standalone URLs with query strings.
+		if (strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")) && !strings.ContainsAny(s, " \t") {
+			return false
+		}
+		return true
+	}
+	lower := strings.ToLower(strings.TrimRight(s, ".! "))
+	for _, phrase := range closingActionPhrases {
+		if strings.HasSuffix(lower, phrase) || strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
 }
 
 func extractQuestionsSummary(raw any) string {
@@ -219,7 +519,7 @@ func extractQuestionsSummary(raw any) string {
 	return fmt.Sprintf("%s (+%d)", texts[0], len(texts)-1)
 }
 
-func readLastLine(path string, maxBytes int64) []byte {
+func readTailLines(path string, maxBytes int64) [][]byte {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil
@@ -241,12 +541,20 @@ func readLastLine(path string, maxBytes int64) []byte {
 	if err != nil {
 		return nil
 	}
-	buf = bytes.TrimRight(buf, "\r\n")
-	if len(buf) == 0 {
-		return nil
+	if offset > 0 {
+		if nl := bytes.IndexByte(buf, '\n'); nl >= 0 {
+			buf = buf[nl+1:]
+		} else {
+			return nil
+		}
 	}
-	if idx := bytes.LastIndexByte(buf, '\n'); idx >= 0 {
-		return buf[idx+1:]
+	rawLines := bytes.Split(bytes.TrimRight(buf, "\r\n"), []byte("\n"))
+	var lines [][]byte
+	for _, l := range rawLines {
+		l = bytes.TrimSpace(l)
+		if len(l) > 0 {
+			lines = append(lines, l)
+		}
 	}
-	return buf
+	return lines
 }
